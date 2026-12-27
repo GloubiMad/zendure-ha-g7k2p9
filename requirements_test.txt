@@ -12,3 +12,8 @@ pytest-homeassistant-custom-component==0.13.347
 aiousbwatcher==1.1.2
 serialx==1.8.2
 aioesphomeapi==45.7.0
+
+# habluetooth is not pinned by anything above: 10.x dropped
+# habluetooth.util.recover_adapter, which pytest-homeassistant-custom-component
+# patches in its fixtures (AttributeError at setup). 7.1.2 = last known green run.
+habluetooth==7.1.2
