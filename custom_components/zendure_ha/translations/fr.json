@@ -488,6 +488,18 @@
       },
       "usable_kwh_parc": {
         "name": "Parc — réserve utilisable (kWh)"
+      },
+      "calibration_days": {
+        "name": "Jours avant calibration"
+      },
+      "calibration_etat": {
+        "name": "État de la calibration"
+      },
+      "calibration_days_parc": {
+        "name": "Parc — jours avant la prochaine calibration"
+      },
+      "calibration_next_device": {
+        "name": "Parc — prochain appareil à calibrer"
       }
     },
     "select": {

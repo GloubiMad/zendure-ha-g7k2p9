@@ -39,6 +39,7 @@ from .device import DeviceSettings, ZendureDevice, ZendureLegacy
 from .entity import EntityDevice
 from .diagnostic import EngineDiagnostic
 from .fondation import FondationEngine
+from .calibration import CalibrationWatch
 from .reserve import UsableReserve
 from .simulation import SimulationLog
 from .watchdog import MqttWatchdog
@@ -99,6 +100,7 @@ class ZendureManager(DataUpdateCoordinator[None], EntityDevice):
         self.fondation = FondationEngine(self)
         self.watchdog = MqttWatchdog(self)
         self.reserve = UsableReserve(self)
+        self.calibration = CalibrationWatch(self)
         self.sim = SimulationLog(self)
         self.diag = EngineDiagnostic(self)
         self.setpoint = 0  # dernier setpoint du moteur actif (observabilité simulation.csv)
@@ -134,6 +136,7 @@ class ZendureManager(DataUpdateCoordinator[None], EntityDevice):
         self.power = ZendureSensor(self, "power", None, "W", "power", "measurement", 0)
         self.globalSoc = ZendureSensor(self, "global_soc", None, "%", "battery", "measurement", 1)
         self.reserve.createManagerEntities()
+        self.calibration.createManagerEntities()
 
         self.watchdog.createManagerEntities()
         self.diag.createManagerEntities()
@@ -187,6 +190,7 @@ class ZendureManager(DataUpdateCoordinator[None], EntityDevice):
         _LOGGER.info("Loaded %s devices", len(self.devices))
         self.watchdog.createDeviceEntities()
         self.reserve.createDeviceEntities()
+        self.calibration.createDeviceEntities()
         self.fondation.createDeviceEntities()
         self.diag.createDeviceEntities()
 
@@ -341,6 +345,7 @@ class ZendureManager(DataUpdateCoordinator[None], EntityDevice):
         self.totalKwh.update_value(kwh)
 
         self.reserve.update()
+        self.calibration.update()
 
         # Reconnexion des devices muets (décrochage MQTT observé : glagla silencieuse 2 min,
         # sortie figée, le moteur régulait dans le vide). Actions SÛRES uniquement.

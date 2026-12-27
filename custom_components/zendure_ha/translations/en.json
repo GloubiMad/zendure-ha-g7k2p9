@@ -494,6 +494,18 @@
       },
       "usable_kwh_parc": {
         "name": "Fleet — usable reserve (kWh)"
+      },
+      "calibration_days": {
+        "name": "Days before calibration"
+      },
+      "calibration_etat": {
+        "name": "Calibration status"
+      },
+      "calibration_days_parc": {
+        "name": "Fleet — days before next calibration"
+      },
+      "calibration_next_device": {
+        "name": "Fleet — next device to calibrate"
       }
     },
     "select": {
