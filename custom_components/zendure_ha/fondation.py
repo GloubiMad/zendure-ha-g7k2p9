@@ -118,6 +118,14 @@ EXPORT_DWELL = 3.0
 # démarre donc jamais pour 60 W isolés — on cesse seulement de bloquer la RÉPARTITION.
 SOLAR_ENGAGE = 60.0
 
+# 🔋 1.4.5.19 — RECHARGE DU PLANCHER. Un producteur SOUS son minSoc garde TOUT son PV pour sa batterie
+# jusqu'à minSoc + RECUP_MARGE points de SoC. Avant : un appareil au plancher « passait son PV à la
+# maison » (étape 1), donc tant que la maison consommait plus que le PV (l'hiver, toujours) sa
+# batterie ne remontait JAMAIS — mesuré le 01/01/2027, SolarFlow resté à 14 % (minSoc 15) de 09:32 à
+# 11:20 avec `output_home_power` == `solar_input_power` et `output_pack_power` = 0. L'user devait couper
+# le moteur à la main. Le coût est borné : ~70 Wh par point de SoC sur ce parc.
+RECUP_MARGE = 1.0
+
 # ⏱️ 1.4.4.6 — TROU MAXIMAL DANS LE BESOIN pour que le dwell d'engagement reste CONTINU.
 # `_engage_ok` est appelé plusieurs fois par cycle (étapes 1/2/3, charge et décharge) : effacer le
 # chrono dès qu'une étape propose une part insuffisante le remettrait à zéro selon l'ORDRE des
@@ -252,6 +260,7 @@ class FondationEngine:
         self.lead: dict[str, bool] = {}        # hystérésis sticky par device (décharge batterie)
         self.clead: dict[str, bool] = {}       # hystérésis sticky par device (charge)
         self.floor: dict[str, bool] = {}       # hystérésis de plancher SoC (sticky jusqu'à minSoc+3)
+        self.recup: dict[str, bool] = {}       # 1.4.5.19 : recharge du plancher (PV gardé pour la batterie)
         self.surplus_active = False            # hystérésis du routage de surplus solaire (anti flip-flap)
         self.export_since: datetime | None = None  # 1.4.4.2 : 1er cycle d'un export FRANC consécutif
         self.occ = 1.0                         # taux d'occupation autorisé du parc (cf. `load_max`)
@@ -1028,6 +1037,36 @@ class FondationEngine:
             return self.pv_ema.get(d.deviceId, 0.0) > PV_SEEN_MIN  # avant création des entités
         return bool(ent.is_on)
 
+    def _maj_recup(self, devices: list[ZendureDevice]) -> None:
+        """Met à jour la « recharge du plancher » de chaque device AVEC PANNEAUX. Une fois par cycle.
+
+        Entrée : SoC STRICTEMENT sous minSoc. Sortie : SoC >= minSoc + RECUP_MARGE. Entre les deux
+        l'état est collant (hystérésis) : sans elle, un SoC qui oscille d'un point autour du plancher
+        ferait entrer et sortir le mode à chaque tick de 1 %.
+
+        ⚠️ Cet état doit être lu PARTOUT où le moteur décide du PV d'un producteur : étape 1 (consigne
+        de décharge), étape 1bis (`unused`, surplus routé vers les batteries sans PV) ET son jumeau de
+        la branche CHARGE (`prod_extra`). Le lire à un seul endroit ferait sortir ce PV par un autre
+        chemin — la forme exacte des bugs graves de ce fichier (une décision écrite à plusieurs
+        endroits, un seul corrigé).
+
+        Aucun effet sur un appareil SANS panneaux : il n'a pas de PV à garder.
+        """
+        for d in devices:
+            did = d.deviceId
+            if not self._has_pv(d):
+                self.recup.pop(did, None)
+                continue
+            niveau = d.electricLevel.asInt
+            plancher = d.minSoc.asNumber
+            if self.recup.get(did):
+                if niveau >= plancher + RECUP_MARGE:
+                    self.recup[did] = False
+                    _LOGGER.info("recup plancher %s : fin (SoC %s%% >= %s%%)", d.name, niveau, plancher + RECUP_MARGE)
+            elif niveau < plancher:
+                self.recup[did] = True
+                _LOGGER.info("recup plancher %s : debut (SoC %s%% < minSoc %s%%) — le PV va a la batterie", d.name, niveau, plancher)
+
     def cmd_of(self, d) -> int:
         """Dernière consigne envoyée à ce device (0 si le moteur ne l'a pas encore piloté)."""
         return self.cmd_target.get(d.deviceId, 0)
@@ -1597,6 +1636,7 @@ class FondationEngine:
 
         # --- consignes (sur la demande CONTRÔLABLE t_amt, pas house_load) ---
         cmd: dict[ZendureDevice, float] = dict.fromkeys(devices, 0.0)
+        self._maj_recup(devices)  # 1.4.5.19 : producteurs sous leur plancher -> PV gardé pour la batterie
         # Seuil d'engagement des PUITS, distinct de celui de la décharge (`min_engage`). Il sert dans
         # les deux régimes : le routage de surplus vit en DISCHARGE/IDLE, la charge du bus en CHARGE.
         me_chg = self.min_engage_chg.asNumber
@@ -1650,6 +1690,10 @@ class FondationEngine:
             fuse_p1: dict[object, float] = {}  # budget fusegroup consommé dès l'étape 1
             for d in devices:
                 if not self._is_producer(d, now):
+                    continue
+                # 1.4.5.19 — sous son plancher, ce producteur GARDE son PV : consigne 0, le besoin
+                # passe aux autres. Lu aussi en 1bis (`unused`) et dans la branche CHARGE.
+                if self.recup.get(d.deviceId):
                     continue
                 # En AUTORISÉ **ET PLEIN** le firmware ignore la consigne : le commander ne sert à
                 # rien, et sa production est déjà comptée dans `forced`. L'inclure ici la compterait
@@ -1737,7 +1781,7 @@ class FondationEngine:
                         max(0.0, acc + PROD_PROBE - cmd[d]) if (acc := self.prod_accept.get(d.deviceId)) is not None else float("inf"),
                     )
                     for d in devices
-                    if d.state != DeviceState.SOCFULL
+                    if d.state != DeviceState.SOCFULL and not self.recup.get(d.deviceId)  # 1.4.5.19 : son PV reste à sa batterie
                 }
                 total_unused = sum(unused.values())
                 if total_unused <= 0:
@@ -2025,6 +2069,8 @@ class FondationEngine:
                 for d in devices:
                     if d.state == DeviceState.SOCFULL or cmd[d] < 0:
                         continue  # plein, ou déjà en charge depuis le bus : on ne lui demande pas de sortir
+                    if self.recup.get(d.deviceId):
+                        continue  # 1.4.5.19 : sous son plancher, il garde son PV pour sa batterie
                     # ⚠️ On plafonne sur ce que le producteur LIVRE, pas sur son `pv_ema`.
                     # Mesuré le 23/07 à 16:45 : pv_ema 1298 W -> le moteur route 1200 W vers up,
                     # mais glagla n'en livre que 847 (dérating thermique à 64 °C + charge de sa
